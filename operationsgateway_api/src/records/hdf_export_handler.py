@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 from io import BytesIO
 import logging
@@ -106,11 +107,18 @@ class HdfExportHandler(ExportHandler):
 
         self.functions = supported
 
-    def _start_export(self) -> None:
+    async def process_records(self) -> None:
         """
         Opens `hdf_file` on `hdf_file_in_memory` and creates a group for each record,
-        with the record metadata as attributes.
+        with the record metadata as attributes, then writes every channel of every
+        record to it. The lines of `errors_file_in_memory` are written to an
+        `EXPORT_ERRORS` dataset, if there are any, and `hdf_file` is closed. Raises an
+        `ExportError` if `_check_size` found the file to be over `max_filesize_bytes`.
+        It is raised after the tasks, so it is not wrapped in an `ExceptionGroup`.
         """
+        if self.functions:
+            await self._init_function_types()
+
         self.records_by_id = {record.id_: record for record in self.records_data}
         self.function_expressions = {
             function["name"]: function["expression"]
@@ -122,13 +130,13 @@ class HdfExportHandler(ExportHandler):
             if record.metadata is not None:
                 self._write_attributes(group, record.metadata.model_dump())
 
-    def _finish_export(self) -> None:
-        """
-        Writes the lines of `errors_file_in_memory` to an `EXPORT_ERRORS` dataset, if
-        there are any, then closes `hdf_file`. Raises an `ExportError` if `_check_size`
-        found the file to be over `max_filesize_bytes`. It is raised here because this
-        runs after the tasks, so it is not wrapped in an `ExceptionGroup`.
-        """
+        # Nothing is written to the main CSV, but this raises an `ExportError` if a
+        # projected channel is not recognised
+        self._create_main_csv_headers()
+        async with asyncio.TaskGroup() as task_group:
+            for record_data in self.records_data:
+                task_group.create_task(self._process_record(record_data))
+
         errors = self.errors_file_in_memory.getvalue().splitlines()
         if errors and not self.size_exceeded:
             self.hdf_file.create_dataset(
