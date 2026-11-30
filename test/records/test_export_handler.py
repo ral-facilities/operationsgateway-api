@@ -11,6 +11,9 @@ import pytest
 from operationsgateway_api.src.channels.channel_manifest import ChannelManifest
 from operationsgateway_api.src.config import Config
 from operationsgateway_api.src.exceptions import ExportError
+from operationsgateway_api.src.export.export_handler import ExportHandler
+from operationsgateway_api.src.export.hdf_export_handler import HdfExportHandler
+from operationsgateway_api.src.export.zip_export_handler import ZipExportHandler
 from operationsgateway_api.src.models import (
     ImageChannelMetadataModel,
     PartialImageChannelModel,
@@ -27,9 +30,6 @@ from operationsgateway_api.src.models import (
     WaveformChannelMetadataModel,
     WaveformModel,
 )
-from operationsgateway_api.src.records.export_handler import ExportHandler
-from operationsgateway_api.src.records.hdf_export_handler import HdfExportHandler
-from operationsgateway_api.src.records.zip_export_handler import ZipExportHandler
 
 RECORD_ID = "20230605080000"
 
@@ -469,7 +469,7 @@ class TestHdfExportHandler:
         )
 
         with patch(
-            "operationsgateway_api.src.records.export_handler.Image.get_image",
+            "operationsgateway_api.src.export.export_handler.Image.get_image",
             new=AsyncMock(return_value=png.getvalue()),
         ):
             await export_handler.process_records()
@@ -507,14 +507,14 @@ class TestHdfExportHandler:
 
         with (
             patch(
-                "operationsgateway_api.src.records.export_handler.Waveform"
+                "operationsgateway_api.src.export.export_handler.Waveform"
                 ".get_waveform",
                 new=AsyncMock(
                     return_value=WaveformModel(x=[0.0, 1.0, 2.0], y=[5.0, 6.0, 7.0]),
                 ),
             ),
             patch(
-                "operationsgateway_api.src.records.export_handler.Vector.get_vector",
+                "operationsgateway_api.src.export.export_handler.Vector.get_vector",
                 new=AsyncMock(return_value=VectorModel(data=[1.5, 2.5])),
             ),
         ):
@@ -553,7 +553,7 @@ class TestHdfExportHandler:
         )
 
         with patch(
-            "operationsgateway_api.src.records.export_handler.Waveform.get_waveform",
+            "operationsgateway_api.src.export.export_handler.Waveform.get_waveform",
             new=AsyncMock(side_effect=Exception("Not found")),
         ):
             await export_handler.process_records()

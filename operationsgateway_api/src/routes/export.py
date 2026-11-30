@@ -13,10 +13,10 @@ from operationsgateway_api.src.channels.channel_manifest import ChannelManifest
 from operationsgateway_api.src.config import Config
 from operationsgateway_api.src.error_handling import endpoint_error_handling
 from operationsgateway_api.src.exceptions import ExportError
-from operationsgateway_api.src.records.csv_export_handler import CsvExportHandler
-from operationsgateway_api.src.records.hdf_export_handler import HdfExportHandler
+from operationsgateway_api.src.export.csv_export_handler import CsvExportHandler
+from operationsgateway_api.src.export.hdf_export_handler import HdfExportHandler
+from operationsgateway_api.src.export.zip_export_handler import ZipExportHandler
 from operationsgateway_api.src.records.record import Record as Record
-from operationsgateway_api.src.records.zip_export_handler import ZipExportHandler
 from operationsgateway_api.src.routes.common_parameters import ParameterHandler
 
 log = logging.getLogger()
