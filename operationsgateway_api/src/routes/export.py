@@ -1,4 +1,3 @@
-import io
 import logging
 from typing import List, Optional
 
@@ -14,9 +13,10 @@ from operationsgateway_api.src.channels.channel_manifest import ChannelManifest
 from operationsgateway_api.src.config import Config
 from operationsgateway_api.src.error_handling import endpoint_error_handling
 from operationsgateway_api.src.exceptions import ExportError
-from operationsgateway_api.src.records.export_handler import ExportHandler
+from operationsgateway_api.src.records.csv_export_handler import CsvExportHandler
 from operationsgateway_api.src.records.hdf_export_handler import HdfExportHandler
 from operationsgateway_api.src.records.record import Record as Record
+from operationsgateway_api.src.records.zip_export_handler import ZipExportHandler
 from operationsgateway_api.src.routes.common_parameters import ParameterHandler
 
 log = logging.getLogger()
@@ -225,7 +225,23 @@ async def export_records(
             functions,
         )
     else:
-        export_handler = ExportHandler(
+        # The main CSV file is all that is returned if no other channels are exported
+        # and there are no functions, as functions can add errors to a zip file
+        export_files = any(
+            (
+                export_images,
+                export_image_series,
+                export_float_images,
+                export_waveform_csvs,
+                export_waveform_images,
+                export_vector_csvs,
+                export_vector_images,
+            ),
+        )
+        handler_class = (
+            ZipExportHandler if export_files or functions else CsvExportHandler
+        )
+        export_handler = handler_class(
             records_data,
             channel_mainfest,
             projection,
@@ -250,29 +266,10 @@ async def export_records(
     # ensure the "file pointer" is reset
     file_bytes_to_export.seek(0)
     filename = export_handler.get_filename_stem()
-    if export_hdf:
-        headers = {"Content-Disposition": f'attachment; filename="{filename}.h5"'}
-        return Response(
-            file_bytes_to_export.read(),
-            headers=headers,
-            media_type="application/x-hdf5",
-        )
-    elif isinstance(file_bytes_to_export, io.BytesIO):
-        # this is a zip file
-        headers = {"Content-Disposition": f'attachment; filename="{filename}.zip"'}
-        return Response(
-            file_bytes_to_export.read(),
-            headers=headers,
-            media_type="application/zip",
-        )
-    elif isinstance(file_bytes_to_export, io.StringIO):
-        # this is a csv file
-        headers = {"Content-Disposition": f'attachment; filename="{filename}.csv"'}
-        return Response(
-            file_bytes_to_export.read(),
-            headers=headers,
-            media_type="text/plain",
-        )
-    else:
-        log.error("Unrecognised export file type: %s", type(file_bytes_to_export))
-        raise ExportError("Unrecognised export file type")
+    extension = export_handler.extension
+    headers = {"Content-Disposition": f'attachment; filename="{filename}.{extension}"'}
+    return Response(
+        file_bytes_to_export.read(),
+        headers=headers,
+        media_type=export_handler.media_type,
+    )

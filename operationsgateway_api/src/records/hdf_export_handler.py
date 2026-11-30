@@ -1,4 +1,3 @@
-import asyncio
 from datetime import datetime, timezone
 from io import BytesIO
 import logging
@@ -25,11 +24,13 @@ log = logging.getLogger()
 class HdfExportHandler(ExportHandler):
     """
     Subclasses `ExportHandler` to export the records to a single HDF5 file. The
-    fetching of each channel is inherited. `_write_channel` and `_process_data_channel`
-    write to the HDF file instead of a zip or CSV file, and `process_records` creates
-    the file, the record groups and the error dataset.
+    fetching of each channel is inherited, and `_write_channel` and
+    `_process_value_channel` write what was fetched to the HDF file. `_start_export`
+    and `_finish_export` create the file and the record groups, and write the errors.
     """
 
+    extension = "h5"
+    media_type = "application/x-hdf5"
     return_raw_bit_depth = True
 
     def __init__(
@@ -109,17 +110,16 @@ class HdfExportHandler(ExportHandler):
 
         self.functions = supported
 
-    async def process_records(self) -> None:
+    def _start_export(self) -> None:
         """
         Opens `hdf_file` on `hdf_file_in_memory` and creates a group for each record,
-        with the record metadata as attributes, then writes every channel of every
-        record to it. The lines of `errors_file_in_memory` are written to an
-        `EXPORT_ERRORS` dataset, if there are any, and `hdf_file` is closed. Raises an
-        `ExportError` if `_check_size` found the file to be over `max_filesize_bytes`.
-        It is raised after the tasks, so it is not wrapped in an `ExceptionGroup`.
+        with the record metadata as attributes. Raises an `ExportError` first if a
+        projected channel is not recognised.
         """
-        if self.functions:
-            await self._init_function_types()
+        for proj in self.projection:
+            channel_name = self._get_channel_name(proj)
+            if proj.split(".")[0] == "channels":
+                self._get_channel_type(channel_name)
 
         self.records_by_id = {record.id_: record for record in self.records_data}
         self.function_expressions = {
@@ -132,13 +132,13 @@ class HdfExportHandler(ExportHandler):
             if record.metadata is not None:
                 self._write_attributes(group, record.metadata.model_dump())
 
-        # Nothing is written to the main CSV, but this raises an `ExportError` if a
-        # projected channel is not recognised
-        self._create_main_csv_headers()
-        async with asyncio.TaskGroup() as task_group:
-            for record_data in self.records_data:
-                task_group.create_task(self._process_record(record_data))
-
+    def _finish_export(self, lines: list[str]) -> None:
+        """
+        Writes the lines of `errors_file_in_memory` to an `EXPORT_ERRORS` dataset, if
+        there are any, then closes `hdf_file`. Raises an `ExportError` if `_check_size`
+        found the file to be over `max_filesize_bytes`. It is raised here because this
+        runs after the tasks, so it is not wrapped in an `ExceptionGroup`.
+        """
         errors = self.errors_file_in_memory.getvalue().splitlines()
         if errors and not self.size_exceeded:
             self.hdf_file.create_dataset(
@@ -163,27 +163,43 @@ class HdfExportHandler(ExportHandler):
         line: str,
     ) -> str:
         """
-        Writes scalar and string channels, otherwise calls `_process_data_channel` in
-        `ExportHandler`. Then calls `_check_size`. Does nothing once `size_exceeded`
-        is set, so the remaining channels are not fetched.
+        Calls `_process_data_channel` in `ExportHandler`, then `_check_size`. Does
+        nothing once `size_exceeded` is set, so the remaining channels are not fetched.
         """
         if self.size_exceeded:
             return line
 
-        if self._get_channel_type(channel_name) in ("scalar", "string"):
-            value = channels[channel_name].data if channel_name in channels else None
-            if value is not None:
-                self._write_to_hdf(record_id, channel_name, {"data": value})
-        else:
-            line = await super()._process_data_channel(
-                channels,
-                record_id,
-                raw_data,
-                channel_name,
-                line,
-            )
+        line = await super()._process_data_channel(
+            channels,
+            record_id,
+            raw_data,
+            channel_name,
+            line,
+        )
 
         self._check_size()
+        return line
+
+    def _process_metadata(self, record_data: PartialRecordModel, proj: str) -> str:
+        """
+        Does nothing, because the record metadata is written as attributes of the
+        record group in `_start_export`.
+        """
+        return ""
+
+    def _process_value_channel(
+        self,
+        channel_type: str,
+        channels: PartialChannels,
+        record_id: str,
+        channel_name: str,
+        line: str,
+    ) -> str:
+        """Writes a scalar or string channel to the HDF file."""
+        value = channels[channel_name].data if channel_name in channels else None
+        if value is not None:
+            self._write_to_hdf(record_id, channel_name, {"data": value})
+
         return line
 
     async def _write_channel(
@@ -194,7 +210,7 @@ class HdfExportHandler(ExportHandler):
         data: str | bytes,
     ) -> None:
         """
-        Writes the channel to the HDF file instead of the zip file. `data` is a png, npy
+        Writes the channel to the HDF file. `data` is a png, npy
         or npz file for an image, image series or float image, and a CSV file for a
         waveform or vector. A function image is written from the array it was
         calculated as, and has a `bit_depth` of the largest of the images it uses.
