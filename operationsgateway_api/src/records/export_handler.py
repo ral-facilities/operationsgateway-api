@@ -510,7 +510,7 @@ class ExportHandler:
                     colourmap_name=self.colourmap_name,
                 )
 
-            await self._write_to_zip(record_id, channel_name, "png", image_bytes)
+            await self._write_channel(record_id, channel_name, "png", image_bytes)
 
             self._check_zip_file_size()
 
@@ -537,7 +537,7 @@ class ExportHandler:
         try:
             storage_bytes = await ImageSeries.get_bytes(record_id, channel_name)
 
-            await self._write_to_zip(record_id, channel_name, "npy", storage_bytes)
+            await self._write_channel(record_id, channel_name, "npy", storage_bytes)
 
             self._check_zip_file_size()
         except Exception:
@@ -562,7 +562,7 @@ class ExportHandler:
         try:
             storage_bytes = await FloatImage.get_bytes(record_id, channel_name)
 
-            await self._write_to_zip(record_id, channel_name, "npz", storage_bytes)
+            await self._write_channel(record_id, channel_name, "npz", storage_bytes)
 
             self._check_zip_file_size()
         except Exception:
@@ -619,7 +619,7 @@ class ExportHandler:
                 )
             csv_bytes = waveform_csv_in_memory.getvalue()
 
-            await self._write_to_zip(record_id, channel_name, "csv", csv_bytes)
+            await self._write_channel(record_id, channel_name, "csv", csv_bytes)
 
             self._check_zip_file_size()
 
@@ -631,7 +631,7 @@ class ExportHandler:
                 y_label=channel.metadata.y_units,
             )
 
-            await self._write_to_zip(record_id, channel_name, "png", png_bytes)
+            await self._write_channel(record_id, channel_name, "png", png_bytes)
 
             self._check_zip_file_size()
 
@@ -678,7 +678,7 @@ class ExportHandler:
 
             data = string_io.getvalue()
 
-            await self._write_to_zip(record_id, channel_name, "csv", data)
+            await self._write_channel(record_id, channel_name, "csv", data)
 
             self._check_zip_file_size()
 
@@ -686,7 +686,7 @@ class ExportHandler:
             vector = Vector(vector_model)
             vector_image = vector.get_fullsize_png(labels)
 
-            await self._write_to_zip(record_id, channel_name, "png", vector_image)
+            await self._write_channel(record_id, channel_name, "png", vector_image)
 
             self._check_zip_file_size()
 
@@ -842,14 +842,17 @@ class ExportHandler:
                 "channels requested, or both.",
             )
 
-    async def _write_to_zip(
+    async def _write_channel(
         self,
         record_id: str,
         channel_name: str,
         extension: str,
         data: str | bytes,
     ) -> None:
-
+        """
+        Write the data of a fetched channel to the export, as a file in the zip file.
+        Subclasses can override this to write it somewhere else.
+        """
         # Build the channel filename
         filename = f"{record_id}_{channel_name}.{extension}"
 

@@ -24,8 +24,10 @@ log = logging.getLogger()
 
 class HdfExportHandler(ExportHandler):
     """
-    Exports the records to a single HDF5 file, using the fetching in `ExportHandler`
-    but writing to the file in `_write_to_zip` and `_process_data_channel`.
+    Subclasses `ExportHandler` to export the records to a single HDF5 file. The
+    fetching of each channel is inherited. `_write_channel` and `_process_data_channel`
+    write to the HDF file instead of a zip or CSV file, and `process_records` creates
+    the file, the record groups and the error dataset.
     """
 
     return_raw_bit_depth = True
@@ -184,7 +186,7 @@ class HdfExportHandler(ExportHandler):
         self._check_size()
         return line
 
-    async def _write_to_zip(
+    async def _write_channel(
         self,
         record_id: str,
         channel_name: str,
