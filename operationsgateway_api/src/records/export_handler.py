@@ -8,6 +8,7 @@ import zipfile
 from operationsgateway_api.src.config import Config
 from operationsgateway_api.src.exceptions import ExportError
 from operationsgateway_api.src.functions.type_transformer import TypeTransformer
+from operationsgateway_api.src.functions.variable_transformer import VariableTransformer
 from operationsgateway_api.src.models import (
     ChannelDtype,
     ChannelManifestModel,
@@ -197,13 +198,41 @@ class ExportHandler:
 
     async def _init_function_types(self):
         """Before writing the CSV header, need to determine function return types so
-        that any scalar functions can be included as columns.
+        that any scalar functions can be included as columns. Functions do not support
+        image series channels, so a function that uses one is left out of
+        `self.functions` and an error message is added for it.
         """
         transformer = TypeTransformer()
+        supported = []
         for function_dict in self.functions:
             name = function_dict["name"]
             expression = function_dict["expression"]
+
+            variable_transformer = VariableTransformer()
+            variable_transformer.evaluate(expression)
+            image_series = None
+            for variable in variable_transformer.variables:
+                channel = self.channel_manifest.channels.get(variable)
+                variable_type = (
+                    channel.type_ if channel else self.function_types.get(variable)
+                )
+                if variable_type == "image_series":
+                    image_series = variable
+                    break
+
+            if image_series is not None:
+                self.errors_file_in_memory.write(
+                    f"Could not export function {name}: it uses the image series "
+                    f"channel {image_series}, which functions do not support\n",
+                )
+                # Kept as the type so that projecting the function is skipped
+                self.function_types[name] = "image_series"
+                continue
+
             self.function_types[name] = await transformer.evaluate(name, expression)
+            supported.append(function_dict)
+
+        self.functions = supported
 
     def _create_main_csv_headers(self) -> None:
         """

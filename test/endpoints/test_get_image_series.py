@@ -8,7 +8,12 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from test.conftest import IMAGE_SERIES_CHANNEL_NAME, MARK_EPAC_TEST, RECORD_ID_TMP
+from test.conftest import (
+    IMAGE_SERIES_CHANNEL_NAME,
+    MARK_EPAC_TEST,
+    RECORD_ID_05_0800,
+    RECORD_ID_TMP,
+)
 
 # 3 frames of 2x2 pixels of 16 bit data (uint16)
 FRAMES = np.array(
@@ -339,3 +344,56 @@ class TestExportImageSeries:
         # that were submitted, not the values shifted up to fill the stored bits
         assert exported.dtype == expected_dtype
         np.testing.assert_array_equal(exported, frames)
+
+    @pytest.mark.parametrize(
+        "expression",
+        [
+            pytest.param(IMAGE_SERIES_CHANNEL_NAME, id="Channel on its own"),
+            pytest.param(f"{IMAGE_SERIES_CHANNEL_NAME} + 1", id="Operation"),
+            pytest.param(f"mean({IMAGE_SERIES_CHANNEL_NAME})", id="Reductive"),
+        ],
+    )
+    @pytest.mark.parametrize("export_hdf", [False, True], ids=["zip", "hdf"])
+    def test_export_function_on_series_recorded_in_errors(
+        self,
+        test_app: TestClient,
+        login_and_get_token,
+        expression: str,
+        export_hdf: bool,
+    ):
+        """
+        Export a record with a projected function that uses an image series channel,
+        and check the export carries on, with the function left out and an error
+        recorded for it, in both the zip and HDF formats.
+        """
+        export_response = test_app.get(
+            "/export",
+            params={
+                "conditions": json.dumps({"_id": {"$eq": RECORD_ID_05_0800}}),
+                "projection": ["metadata.timestamp", "channels.a"],
+                "functions": json.dumps({"name": "a", "expression": expression}),
+                "export_hdf": export_hdf,
+            },
+            headers={"Authorization": f"Bearer {login_and_get_token}"},
+        )
+
+        assert export_response.status_code == 200, export_response.text
+        expected_error = (
+            "Could not export function a: it uses the image series channel "
+            f"{IMAGE_SERIES_CHANNEL_NAME}, which functions do not support"
+        )
+
+        if export_hdf:
+            with h5py.File(io.BytesIO(export_response.content)) as hdf_file:
+                errors = [error.decode() for error in hdf_file["EXPORT_ERRORS"][()]]
+                record_channels = list(hdf_file[RECORD_ID_05_0800])
+
+            # Check the error is recorded in the file and the function is not in it
+            assert errors == [expected_error]
+            assert "a" not in record_channels
+        else:
+            with ZipFile(io.BytesIO(export_response.content)) as zip_file:
+                errors = zip_file.read("EXPORT_ERRORS.txt").decode()
+
+            # Check the error is recorded in the error file of the zip
+            assert errors == f"{expected_error}\n"
