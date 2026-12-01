@@ -2,7 +2,6 @@ from abc import ABC, abstractmethod
 import asyncio
 from io import BytesIO, StringIO
 import logging
-from typing import List, Tuple, Union
 
 from operationsgateway_api.src.config import Config
 from operationsgateway_api.src.exceptions import ExportError
@@ -42,7 +41,7 @@ class ExportHandler(ABC):
         self,
         records_data: list[PartialRecordModel],
         channel_manifest: ChannelManifestModel,
-        projection: List[str],
+        projection: list[str],
         lower_level: int,
         upper_level: int,
         limit_bit_depth: int,
@@ -672,7 +671,7 @@ class ExportHandler(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def get_export_file_bytes(self) -> Union[BytesIO, StringIO]:
+    def get_export_file_bytes(self) -> BytesIO | StringIO:
         """Return the file to be downloaded."""
 
     def get_filename_stem(self) -> str:
@@ -712,7 +711,7 @@ class ExportHandler(ABC):
         shotnum = self.shotnums_by_record_id.get(record_id)
         return record_id if shotnum is None else str(shotnum)
 
-    def _get_first_last_record_ids(self) -> Tuple[str, str]:
+    def _get_first_last_record_ids(self) -> tuple[str, str]:
         """
         Get the first and last record IDs by ordering the list of record IDs and then
         returning the first and last items.

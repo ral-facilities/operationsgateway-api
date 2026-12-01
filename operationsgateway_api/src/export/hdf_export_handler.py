@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from io import BytesIO
 import logging
-from typing import Any, List
+from typing import Any
 
 import h5py
 import numpy as np
@@ -37,7 +37,7 @@ class HdfExportHandler(ExportHandler):
         self,
         records_data: list[PartialRecordModel],
         channel_manifest: ChannelManifestModel,
-        projection: List[str],
+        projection: list[str],
         functions: "list[dict[str, str]]",
     ) -> None:
         """
@@ -70,7 +70,7 @@ class HdfExportHandler(ExportHandler):
         self.size_exceeded = False
 
     @staticmethod
-    def get_projection(projection: List[str]) -> List[str]:
+    def get_projection(projection: list[str]) -> list[str]:
         """
         Returns `metadata`, and the `metadata`, `data` and `shape` of each channel in
         `projection`.
