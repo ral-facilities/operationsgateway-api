@@ -14,8 +14,7 @@ class CsvExportHandler(ExportHandler):
     """
     Subclasses `ExportHandler` to export the records as a main CSV file, with a row for
     each record. The record ID, the metadata and the scalar and string channels are its
-    columns. The other channels cannot be in a CSV file, so the export options for
-    them should be false.
+    columns.
     """
 
     extension = "csv"
@@ -49,8 +48,7 @@ class CsvExportHandler(ExportHandler):
 
         Metadata and record ID headings are always included. Channel headings
         are included only for scalar and string channels when their respective
-        export options are enabled. Other channel types are exported as
-        separate files and are not included in the main CSV.
+        export options are enabled. 
         """
         line = ""
 

@@ -91,12 +91,19 @@ class ExportHandler(ABC):
     @property
     @abstractmethod
     def extension(self) -> str:
-        """The file extension of the export, without the dot."""
+        """
+        The file extension of the export, without the dot, which ends the name of the
+        downloaded file. For example `csv`, `zip` or `h5`.
+        """
 
     @property
     @abstractmethod
     def media_type(self) -> str:
-        """The media type of the export."""
+        """
+        The media type of the export, which is sent as the `Content-Type` of the
+        response. It is not always the standard one for the extension. For example
+        `text/plain` (for `csv`), `application/zip` or `application/x-hdf5`.
+        """
 
     def _shotnum_naming_applies(self) -> bool:
         """
