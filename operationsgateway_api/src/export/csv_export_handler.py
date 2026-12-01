@@ -48,7 +48,7 @@ class CsvExportHandler(ExportHandler):
 
         Metadata and record ID headings are always included. Channel headings
         are included only for scalar and string channels when their respective
-        export options are enabled. 
+        export options are enabled.
         """
         line = ""
 
