@@ -25,19 +25,8 @@ class CsvExportHandler(ExportHandler):
         self.main_csv_file_in_memory = StringIO()
 
     def _start_export(self) -> None:
-        """Writes the headings of the main CSV file."""
-        self._create_main_csv_headers()
-
-    def _finish_export(self, lines: list[str]) -> None:
-        """Writes the line of each record to the main CSV file."""
-        for line in lines:
-            # don't put empty lines in the CSV file
-            if line != "":
-                self.main_csv_file_in_memory.write(line + "\n")
-
-    def _create_main_csv_headers(self) -> None:
         """
-        Process the projection (requested data-table columns) and add the
+        Process the projection (requested data-table columns) and write the
         necessary headings to the main CSV file.
 
         A projection can look like:
@@ -74,6 +63,13 @@ class CsvExportHandler(ExportHandler):
         # don't put empty lines in the CSV file
         if line != "":
             self.main_csv_file_in_memory.write(line + "\n")
+
+    def _finish_export(self, lines: list[str]) -> None:
+        """Writes the line of each record to the main CSV file."""
+        for line in lines:
+            # don't put empty lines in the CSV file
+            if line != "":
+                self.main_csv_file_in_memory.write(line + "\n")
 
     def _process_metadata(self, record_data: PartialRecordModel, proj: str) -> str:
         """

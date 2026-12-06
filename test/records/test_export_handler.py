@@ -269,7 +269,7 @@ class TestExportHandler:
         record.metadata.timestamp = timestamp
 
         try:
-            export_handler._create_main_csv_headers()
+            export_handler._start_export()
             assert export_handler.main_csv_file_in_memory.getvalue() == (
                 '"timestamp_utc",\n'
             )
@@ -325,7 +325,7 @@ class TestExportTags:
         record.metadata.tags = tags
 
         try:
-            export_handler._create_main_csv_headers()
+            export_handler._start_export()
 
             # Check the heading, and that the tags stay in a single CSV cell
             assert export_handler.main_csv_file_in_memory.getvalue() == '"tags",\n'
