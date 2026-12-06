@@ -290,8 +290,8 @@ class TestExportImageSeries:
     ):
         """
         Submit an HDF file containing an image series of 3 frames, then export the
-        record as HDF and check the series, read back from Echo, check its in the
-         file with the values it was submitted with, at each of the bit depths.
+        record as HDF and check the series, read back from Echo, check it's in the
+        file with the values it was submitted with, at each of the bit depths.
         """
         headers = {"Authorization": f"Bearer {login_and_get_token}"}
         create_image_series_hdf_file(frames, bit_depth)
