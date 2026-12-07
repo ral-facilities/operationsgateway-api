@@ -1,13 +1,12 @@
+from abc import ABC, abstractmethod
 import asyncio
-from datetime import datetime, timezone
 from io import BytesIO, StringIO
 import logging
-from typing import Any, List, Tuple, Union
-import zipfile
 
 from operationsgateway_api.src.config import Config
 from operationsgateway_api.src.exceptions import ExportError
 from operationsgateway_api.src.functions.type_transformer import TypeTransformer
+from operationsgateway_api.src.functions.variable_transformer import VariableTransformer
 from operationsgateway_api.src.models import (
     ChannelDtype,
     ChannelManifestModel,
@@ -27,14 +26,22 @@ from operationsgateway_api.src.records.waveform import Waveform
 log = logging.getLogger()
 
 
-class ExportHandler:
+class ExportHandler(ABC):
+    """
+    The behaviour that every export format shares, subclassed for each format. It loops
+    through the records, evaluating any functions and fetching the projected channels,
+    and the subclasses write what was fetched to the export.
+    """
+
     max_filesize_bytes = Config.config.export.max_filesize_bytes
+    # Passed to `RecordRetriever` for the images that functions return
+    return_raw_bit_depth = False
 
     def __init__(
         self,
         records_data: list[PartialRecordModel],
         channel_manifest: ChannelManifestModel,
-        projection: List[str],
+        projection: list[str],
         lower_level: int,
         upper_level: int,
         limit_bit_depth: int,
@@ -72,15 +79,6 @@ class ExportHandler:
 
         self.record_ids = []
         self.errors_file_in_memory = StringIO()
-        self.main_csv_file_in_memory = StringIO()
-        self.zip_file_in_memory = BytesIO()
-        self.zip_file = zipfile.ZipFile(
-            self.zip_file_in_memory,
-            "a",
-            zipfile.ZIP_DEFLATED,
-            False,
-        )
-        self.zip_lock = asyncio.Lock()
 
         self.functions = functions
         self.function_types = {}
@@ -88,6 +86,23 @@ class ExportHandler:
         self.use_shotnum_in_filenames = Config.config.export.use_shotnum_in_filenames
         self.shotnums_by_record_id = self._get_shotnums_by_record_id()
         self.shotnum_naming = self._shotnum_naming_applies()
+
+    @property
+    @abstractmethod
+    def extension(self) -> str:
+        """
+        The file extension of the export, without the dot, which ends the name of the
+        downloaded file. For example `csv`, `zip` or `h5`.
+        """
+
+    @property
+    @abstractmethod
+    def media_type(self) -> str:
+        """
+        The media type of the export, which is sent as the `Content-Type` of the
+        response. It is not always the standard one for the extension. For example
+        `text/plain` (for `csv`), `application/zip` or `application/x-hdf5`.
+        """
 
     def _shotnum_naming_applies(self) -> bool:
         """
@@ -153,84 +168,75 @@ class ExportHandler:
     # files from disk
     async def process_records(self) -> None:
         """
-        Loop through the records creating a main CSV file from the scalar values and
-        adding image and waveform files to a zip file ready for download. If no image
-        or waveform channels are requested then just the main CSV file will be returned
-        otherwise all files will be put into a zip file.
+        Loop through the records, processing each of the projected values and
+        channels. The subclass sets up the export in `_start_export`, writes what each
+        record returns in `_finish_export`, and writes the channels as they are
+        fetched.
         """
         if self.functions:
             await self._init_function_types()
 
-        self._create_main_csv_headers()
+        self._start_export()
         tasks = []
         async with asyncio.TaskGroup() as task_group:
             for record_data in self.records_data:
                 task = task_group.create_task(self._process_record(record_data))
                 tasks.append(task)
 
-        for task in tasks:
-            line = task.result()
-            # don't put empty lines in the CSV file
-            if line != "":
-                self.main_csv_file_in_memory.write(line + "\n")
+        self._finish_export([task.result() for task in tasks])
 
-        self._add_main_csv_file_to_zip()
-        self._add_messages_file_to_zip()
+    @abstractmethod
+    def _start_export(self) -> None:
+        """Called once the function types are known and before any record is processed,
+        for the subclass to set up its export.
+        """
 
-        # end of adding files to the zip file
-        # close the file to finish writing the directory entry etc.
-        self.zip_file.close()
+    @abstractmethod
+    def _finish_export(self, lines: list[str]) -> None:
+        """Called once every record has been processed, with the string that
+        `_process_record` returned for each of them, for the subclass to finish its
+        export.
+        """
 
     async def _init_function_types(self):
         """Before writing the CSV header, need to determine function return types so
-        that any scalar functions can be included as columns.
+        that any scalar functions can be included as columns. Functions only support
+        scalar, waveform and image channels, so a function that uses any other type
+        (vector, float image, string or image series) is left out of `self.functions`
+        and an error message is added for it.
         """
         transformer = TypeTransformer()
+        supported = []
         for function_dict in self.functions:
             name = function_dict["name"]
             expression = function_dict["expression"]
+
+            variable_transformer = VariableTransformer()
+            variable_transformer.evaluate(expression)
+            unsupported_variable = None
+            for variable in variable_transformer.variables:
+                channel = self.channel_manifest.channels.get(variable)
+                variable_type = (
+                    channel.type_ if channel else self.function_types.get(variable)
+                )
+                if variable_type not in (None, "scalar", "waveform", "image"):
+                    unsupported_variable = variable
+                    unsupported_type = variable_type
+                    break
+
+            if unsupported_variable is not None:
+                self.errors_file_in_memory.write(
+                    f"Could not export function {name}: it uses the {unsupported_type} "
+                    f"channel {unsupported_variable}, which functions do not support\n",
+                )
+                # Kept as the type so that projecting the function is skipped
+                self.function_types[name] = unsupported_type
+                continue
+
             self.function_types[name] = await transformer.evaluate(name, expression)
+            supported.append(function_dict)
 
-    def _create_main_csv_headers(self) -> None:
-        """
-        Process the projection (requested data-table columns) and add the
-        necessary headings to the main CSV file.
-
-        A projection can look like:
-        ["metadata.shotnum", "channels.N_COMP_NF_IMAGE.data"]
-
-        The column or channel name is the part between the first and second
-        dots, such as "shotnum" or "N_COMP_NF_IMAGE".
-
-        Metadata and record ID headings are always included. Channel headings
-        are included only for scalar and string channels when their respective
-        export options are enabled. Other channel types are exported as
-        separate files and are not included in the main CSV.
-        """
-        line = ""
-
-        for proj in self.projection:
-            channel_name = self._get_channel_name(proj)
-            projection_type = proj.split(".")[0]
-
-            if projection_type == "channels":
-                channel_type = self._get_channel_type(channel_name)
-
-                if channel_type == "scalar" and self.export_scalars:
-                    line = self._add_value_to_csv_line(line, channel_name)
-
-                elif channel_type == "string" and self.export_strings:
-                    line = self._add_value_to_csv_line(line, channel_name)
-
-            elif projection_type == "metadata" or proj == "_id":
-                # Make the timezone explicit in the exported CSV heading.
-                if proj == "metadata.timestamp":
-                    channel_name = "timestamp_utc"
-                line = self._add_value_to_csv_line(line, channel_name)
-
-        # don't put empty lines in the CSV file
-        if line != "":
-            self.main_csv_file_in_memory.write(line + "\n")
+        self.functions = supported
 
     def _get_channel_name(self, projection) -> str:
         """
@@ -277,6 +283,7 @@ class ExportHandler:
                 limit_bit_depth=self.limit_bit_depth,
                 colourmap_name=self.colourmap_name,
                 return_thumbnails=False,
+                return_raw_bit_depth=self.return_raw_bit_depth,
             )
             await record_retriever.process_functions()
             raw_data = record_retriever.raw_data
@@ -305,29 +312,8 @@ class ExportHandler:
         channel data which needs to be fetched, taking a non-trivial amount of time.
         """
         projection_parts = proj.split(".")
-        if proj == "_id":
-            return self._add_value_to_csv_line(
-                line="",
-                value=record_data.id_,
-                verbose=True,
-            )
-        elif projection_parts[0] == "metadata":
-            value = getattr(record_data.metadata, projection_parts[1], "")
-
-            if proj == "metadata.timestamp" and isinstance(value, datetime):
-                if value.tzinfo is None:
-                    # MongoDB returns timezone-naive datetimes representing UTC.
-                    # Attach UTC without changing the clock time.
-                    value = value.replace(tzinfo=timezone.utc)
-                else:
-                    # Convert timezone-aware timestamps to UTC.
-                    value = value.astimezone(timezone.utc)
-
-            return self._add_value_to_csv_line(
-                line="",
-                value=value,
-                verbose=True,
-            )
+        if proj == "_id" or projection_parts[0] == "metadata":
+            return self._process_metadata(record_data, proj)
 
         elif projection_parts[0] == "channels":
             # process one of the data channels
@@ -345,6 +331,27 @@ class ExportHandler:
             )
             return ""
 
+    @abstractmethod
+    def _process_metadata(self, record_data: PartialRecordModel, proj: str) -> str:
+        """
+        Process the projection of the record ID (`_id`) or of a field of the record
+        metadata, returning what is to be added to the line of the record.
+        """
+
+    @abstractmethod
+    def _process_value_channel(
+        self,
+        channel_type: str,
+        channels: PartialChannels,
+        record_id: str,
+        channel_name: str,
+        line: str,
+    ) -> str:
+        """
+        Process a projected scalar or string channel, returning the line with what is
+        to be added for it.
+        """
+
     async def _process_data_channel(
         self,
         channels: PartialChannels,
@@ -356,14 +363,23 @@ class ExportHandler:
         """
         Process a projected data channel.
 
-        Images, float images, waveforms and vectors are exported to separate
-        files in a ZIP archive. Scalar and string values are added to the
-        main CSV when their respective export options are enabled.
+        Scalar and string values are processed by `_process_value_channel`. Images,
+        image series, float images, waveforms and vectors are fetched and written
+        with `_write_channel`, when their respective export options are enabled.
         """
         channel_type = self._get_channel_type(channel_name)
 
+        if channel_type in ("scalar", "string"):
+            return self._process_value_channel(
+                channel_type,
+                channels,
+                record_id,
+                channel_name,
+                line,
+            )
+
         if channel_type == "image":
-            await self._add_image_to_zip(
+            await self._add_image(
                 channels,
                 record_id,
                 raw_data,
@@ -372,7 +388,7 @@ class ExportHandler:
             return line
 
         if channel_type == "image_series":
-            await self._add_image_series_to_zip(
+            await self._add_image_series(
                 channels,
                 record_id,
                 channel_name,
@@ -380,7 +396,7 @@ class ExportHandler:
             return line
 
         if channel_type == "float_image":
-            await self._add_float_image_to_zip(
+            await self._add_float_image(
                 channels,
                 record_id,
                 channel_name,
@@ -388,7 +404,7 @@ class ExportHandler:
             return line
 
         if channel_type == "waveform":
-            await self._add_waveform_to_zip(
+            await self._add_waveform(
                 channels,
                 record_id,
                 raw_data,
@@ -397,32 +413,12 @@ class ExportHandler:
             return line
 
         if channel_type == "vector":
-            await self._add_vector_to_zip(
+            await self._add_vector(
                 channels,
                 record_id,
                 channel_name,
             )
             return line
-
-        if channel_type == "scalar":
-            if not self.export_scalars:
-                return line
-
-            return self._add_channel_value_to_csv_line(
-                channels,
-                channel_name,
-                line,
-            )
-
-        if channel_type == "string":
-            if not self.export_strings:
-                return line
-
-            return self._add_channel_value_to_csv_line(
-                channels,
-                channel_name,
-                line,
-            )
 
         log.warning(
             "Unrecognised channel type %r for channel %r",
@@ -432,7 +428,7 @@ class ExportHandler:
 
         return line
 
-    async def _add_image_to_zip(
+    async def _add_image(
         self,
         channels: PartialChannels,
         record_id: str,
@@ -440,8 +436,7 @@ class ExportHandler:
         channel_name: str,
     ) -> None:
         """
-        Get an image from disk (Echo) and add it to the zip file being created for
-        download.
+        Get an image from disk (Echo) and write it to the export.
         Note that although there is no specific requirement for it, the export
         functionality supports the export of colour mapped images. As well as
         mirroring the signature of the /records endpoint, the get_image() function
@@ -451,7 +446,7 @@ class ExportHandler:
         if not self.export_images or channel_name not in channels:
             return
 
-        log.info("Getting image to add to zip: %s %s", record_id, channel_name)
+        log.info("Getting image to export: %s %s", record_id, channel_name)
         try:
             if channel_name in self.function_types:
                 image_bytes = channels[channel_name].data
@@ -478,9 +473,9 @@ class ExportHandler:
                     colourmap_name=self.colourmap_name,
                 )
 
-            await self._write_to_zip(record_id, channel_name, "png", image_bytes)
+            await self._write_channel(record_id, channel_name, "png", image_bytes)
 
-            self._check_zip_file_size()
+            self._check_size()
 
         except Exception:
             log.exception("Could not find image for %s %s", record_id, channel_name)
@@ -488,57 +483,56 @@ class ExportHandler:
                 f"Could not find image for {record_id} {channel_name}\n",
             )
 
-    async def _add_image_series_to_zip(
+    async def _add_image_series(
         self,
         channels: PartialChannels,
         record_id: str,
         channel_name: str,
     ) -> None:
         """
-        Get an image series from Echo and add it to the zip file being created for
-        download. The stored .npy is exported as it is, because thats how we store it
+        Get an image series from Echo and write it to the export. The stored .npy is
+        exported as it is, because thats how we store it
         """
         if not self.export_image_series or channel_name not in channels:
             return
 
-        log.info("Getting image series to add to zip: %s %s", record_id, channel_name)
+        log.info("Getting image series to export: %s %s", record_id, channel_name)
         try:
             storage_bytes = await ImageSeries.get_bytes(record_id, channel_name)
 
-            await self._write_to_zip(record_id, channel_name, "npy", storage_bytes)
+            await self._write_channel(record_id, channel_name, "npy", storage_bytes)
 
-            self._check_zip_file_size()
+            self._check_size()
         except Exception:
             self.errors_file_in_memory.write(
                 f"Could not find image series for {record_id} {channel_name}\n",
             )
 
-    async def _add_float_image_to_zip(
+    async def _add_float_image(
         self,
         channels: PartialChannels,
         record_id: str,
         channel_name: str,
     ) -> None:
         """
-        Get a float image from Echo and add it to the zip file being created for
-        download.
+        Get a float image from Echo and write it to the export.
         """
         if not self.export_float_images or channel_name not in channels:
             return
 
-        log.info("Getting float image to add to zip: %s %s", record_id, channel_name)
+        log.info("Getting float image to export: %s %s", record_id, channel_name)
         try:
             storage_bytes = await FloatImage.get_bytes(record_id, channel_name)
 
-            await self._write_to_zip(record_id, channel_name, "npz", storage_bytes)
+            await self._write_channel(record_id, channel_name, "npz", storage_bytes)
 
-            self._check_zip_file_size()
+            self._check_size()
         except Exception:
             self.errors_file_in_memory.write(
                 f"Could not find float image for {record_id} {channel_name}\n",
             )
 
-    async def _add_waveform_to_zip(
+    async def _add_waveform(
         self,
         channels: PartialChannels,
         record_id: str,
@@ -547,15 +541,15 @@ class ExportHandler:
     ) -> None:
         """
         Get the arrays of x and y values for a waveform and then either write them to a
-        CSV file or create a rendered image of the waveform (or both) and add the
-        created file(s) to the zip file being created ready for download.
+        CSV file or create a rendered image of the waveform (or both) and write the
+        created file(s) to the export.
         """
         export_waveforms = self.export_waveform_csvs or self.export_waveform_images
         if not export_waveforms or channel_name not in channels:
             return
 
         log.info(
-            "Getting waveform to add to zip: %s %s",
+            "Getting waveform to export: %s %s",
             record_id,
             channel_name,
         )
@@ -587,9 +581,9 @@ class ExportHandler:
                 )
             csv_bytes = waveform_csv_in_memory.getvalue()
 
-            await self._write_to_zip(record_id, channel_name, "csv", csv_bytes)
+            await self._write_channel(record_id, channel_name, "csv", csv_bytes)
 
-            self._check_zip_file_size()
+            self._check_size()
 
         if self.export_waveform_images:
             # if rendered trace images have been requested then add those
@@ -599,18 +593,18 @@ class ExportHandler:
                 y_label=channel.metadata.y_units,
             )
 
-            await self._write_to_zip(record_id, channel_name, "png", png_bytes)
+            await self._write_channel(record_id, channel_name, "png", png_bytes)
 
-            self._check_zip_file_size()
+            self._check_size()
 
-    async def _add_vector_to_zip(
+    async def _add_vector(
         self,
         channels: PartialChannels,
         record_id: str,
         channel_name: str,
     ) -> None:
         """
-        Get vector data from echo and add it to the zip file in CSV or PNG form.
+        Get vector data from echo and write it to the export in CSV or PNG form.
         """
         export_vectors = self.export_vector_csvs or self.export_vector_images
         if not export_vectors or channel_name not in channels:
@@ -622,7 +616,7 @@ class ExportHandler:
             labels = channel.metadata.labels
 
         log.info(
-            "Getting vector to add to zip: %s %s",
+            "Getting vector to export: %s %s",
             record_id,
             channel_name,
         )
@@ -646,78 +640,41 @@ class ExportHandler:
 
             data = string_io.getvalue()
 
-            await self._write_to_zip(record_id, channel_name, "csv", data)
+            await self._write_channel(record_id, channel_name, "csv", data)
 
-            self._check_zip_file_size()
+            self._check_size()
 
         if self.export_vector_images:
             vector = Vector(vector_model)
             vector_image = vector.get_fullsize_png(labels)
 
-            await self._write_to_zip(record_id, channel_name, "png", vector_image)
+            await self._write_channel(record_id, channel_name, "png", vector_image)
 
-            self._check_zip_file_size()
+            self._check_size()
 
-    def _add_channel_value_to_csv_line(
+    async def _write_channel(
         self,
-        channels: PartialChannels,
+        record_id: str,
         channel_name: str,
-        line: str,
-    ) -> str:
+        extension: str,
+        data: str | bytes,
+    ) -> None:
         """
-        Add a scalar or string channel value to the main CSV line.
+        Write the data of a fetched channel to the export. `extension` is the type of
+        file the data is. Subclasses that export channels must implement this.
         """
-        if channel_name in channels and channels[channel_name].data is not None:
-            value = channels[channel_name].data
-        else:
-            value = ""
+        raise NotImplementedError
 
-        return self._add_value_to_csv_line(
-            line=line,
-            value=value,
-        )
+    def _check_size(self) -> None:
+        """
+        Check the size of the export against `max_filesize_bytes`. Subclasses that
+        export channels must implement this.
+        """
+        raise NotImplementedError
 
-    def _add_main_csv_file_to_zip(self):
-        """
-        If other files have been exported and therefore a zip file is being prepared
-        for export then add the CSV file to the zip file.
-        """
-        if self.export_scalars or self.export_strings:
-            if (
-                len(self.zip_file.infolist()) > 0
-                and len(self.main_csv_file_in_memory.getvalue()) > 0
-            ):
-                self.zip_file.writestr(
-                    f"{self.get_filename_stem()}.csv",
-                    self.main_csv_file_in_memory.getvalue(),
-                )
-                self._check_zip_file_size()
-
-    def _add_messages_file_to_zip(self):
-        """
-        Add a file listing any errors that might be useful to the user to the zip such
-        as any files or waveforms that were not found.
-        """
-        errors_str = self.errors_file_in_memory.getvalue()
-        if len(errors_str) > 0:
-            self.zip_file.writestr(
-                "EXPORT_ERRORS.txt",
-                errors_str,
-            )
-            log.error("Returning export errors file containing: \n%s", errors_str)
-
-    def get_export_file_bytes(self) -> Union[BytesIO, StringIO]:
-        """
-        Return either the main CSV file or the zip file depending on what data channels
-        have been requested
-        """
-        if len(self.zip_file.infolist()) > 0:
-            return self.zip_file_in_memory
-        else:
-            if self.export_scalars or self.export_strings:
-                return self.main_csv_file_in_memory
-            else:
-                raise ExportError("Nothing to export")
+    @abstractmethod
+    def get_export_file_bytes(self) -> BytesIO | StringIO:
+        """Return the file to be downloaded."""
 
     def get_filename_stem(self) -> str:
         """
@@ -756,7 +713,7 @@ class ExportHandler:
         shotnum = self.shotnums_by_record_id.get(record_id)
         return record_id if shotnum is None else str(shotnum)
 
-    def _get_first_last_record_ids(self) -> Tuple[str, str]:
+    def _get_first_last_record_ids(self) -> tuple[str, str]:
         """
         Get the first and last record IDs by ordering the list of record IDs and then
         returning the first and last items.
@@ -768,68 +725,3 @@ class ExportHandler:
         else:
             last = record_ids_sorted[-1]
         return first, last
-
-    def _add_value_to_csv_line(
-        self,
-        line: str,
-        value: Any,
-        verbose: bool = False,
-    ) -> str:
-        """
-        Helper function for writing values to CSV files
-        """
-        if verbose:
-            log.debug("value: %s of type %s", value, type(value))
-
-        if isinstance(value, list):
-            # using semi colons so it doesn't mess up the CSV formatting
-            value = ";".join(str(item) for item in value)
-
-        if value is None or value == "":
-            # leave cell empty in these cases
-            return line + ","
-        if isinstance(value, str):
-            # put quotes round string values in case they contain a comma
-            # which would upset the formatting
-            return line + '"' + value + '"' + ","
-        else:
-            # just put the raw value into the CSV and
-            # Excel should do its best to interpret the type
-            return line + str(value) + ","
-
-    def _check_zip_file_size(self) -> None:
-        """
-        Check that the zip file being created in memory is under a maximum size
-        specified by a config parameter, otherwise raise an exception
-        """
-        nbytes = self.zip_file_in_memory.getbuffer().nbytes
-        log.info("Zip file size: %d", nbytes)
-        if nbytes > ExportHandler.max_filesize_bytes:
-            raise ExportError(
-                "Too much data requested. Reduce either the number of records or "
-                "channels requested, or both.",
-            )
-
-    async def _write_to_zip(
-        self,
-        record_id: str,
-        channel_name: str,
-        extension: str,
-        data: str | bytes,
-    ) -> None:
-
-        # Build the channel filename
-        filename = f"{record_id}_{channel_name}.{extension}"
-
-        if self.shotnum_naming:
-            identifier = self._filename_identifier(record_id)
-            filename = f"{identifier}_{channel_name}.{extension}"
-
-        """
-        As a precaution, lock access to the zip_file to prevent simultaneous access.
-        This might not be strictly necessary as zip_file has it's own (synchronous)
-        lock, and since writestr is synchronous then the async event loop should not be
-        awaiting the outcome of one ongoing writestr while it performs another writestr.
-        """
-        async with self.zip_lock:
-            self.zip_file.writestr(filename, data)
