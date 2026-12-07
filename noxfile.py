@@ -39,8 +39,7 @@ def safety(session):
     )
 
     # Can't fix 70790 because epac data sim uses it
-    # SFTY-20260902-58666 is in nltk, a transitive dependency of safety itself.
-    ignored = ["70790", "SFTY-20260902-58666"]
+    ignored = ["70790"]
 
     # Safety itself requires filelock >=3.16.1,<4.0, and all of these advisories are
     # only fixed in filelock 4.3.0, so they cannot be cleared while safety is
