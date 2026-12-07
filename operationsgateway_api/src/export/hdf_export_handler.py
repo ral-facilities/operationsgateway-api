@@ -90,26 +90,6 @@ class HdfExportHandler(ExportHandler):
         """Returns the HDF file."""
         return self.hdf_file_in_memory
 
-    async def _init_function_types(self) -> None:
-        """
-        Gets the function types, then removes the functions that don't return a
-        scalar, waveform or image from `functions`, adding an error message for each.
-        """
-        await super()._init_function_types()
-        supported = []
-        for function in self.functions:
-            name = function["name"]
-            function_type = self.function_types[name]
-            if function_type in ("scalar", "waveform", "image"):
-                supported.append(function)
-            else:
-                self.errors_file_in_memory.write(
-                    f"Could not export function {name}: functions that return "
-                    f"{function_type} are not supported\n",
-                )
-
-        self.functions = supported
-
     def _start_export(self) -> None:
         """
         Opens `hdf_file` on `hdf_file_in_memory` and creates a group for each record,
