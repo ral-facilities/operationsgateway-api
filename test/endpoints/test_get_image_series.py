@@ -348,30 +348,46 @@ class TestExportImageSeries:
     @pytest.mark.parametrize(
         "expression",
         [
-            pytest.param(IMAGE_SERIES_CHANNEL_NAME, id="Channel on its own"),
-            pytest.param(f"{IMAGE_SERIES_CHANNEL_NAME} + 1", id="Operation"),
-            pytest.param(f"mean({IMAGE_SERIES_CHANNEL_NAME})", id="Reductive"),
+            pytest.param("{channel}", id="Channel on its own"),
+            pytest.param("{channel} + 1", id="Operation"),
+            pytest.param("mean({channel})", id="Reductive"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ["channel_name", "channel_type"],
+        [
+            pytest.param("FE-204-NSS-WFS-COEF", "vector", id="Vector"),
+            pytest.param("FE-204-NSS-WFS", "float_image", id="Float image"),
+            pytest.param("ASTRA_CONTROL_MODE_STRING", "string", id="String"),
+            pytest.param(IMAGE_SERIES_CHANNEL_NAME, "image_series", id="Image series"),
         ],
     )
     @pytest.mark.parametrize("export_hdf", [False, True], ids=["zip", "hdf"])
-    def test_export_function_on_series_recorded_in_errors(
+    def test_export_function_on_unsupported_channel_recorded_in_errors(
         self,
         test_app: TestClient,
         login_and_get_token,
         expression: str,
+        channel_name: str,
+        channel_type: str,
         export_hdf: bool,
     ):
         """
-        Export a record with a projected function that uses an image series channel,
-        and check the export carries on, with the function left out and an error
-        recorded for it, in both the zip and HDF formats.
+        Export a record with a projected function that uses a channel of a type that
+        functions do not support, and check the export carries on, with the function
+        left out and an error recorded for it, in both the zip and HDF formats.
         """
         export_response = test_app.get(
             "/export",
             params={
                 "conditions": json.dumps({"_id": {"$eq": RECORD_ID_05_0800}}),
                 "projection": ["metadata.timestamp", "channels.a"],
-                "functions": json.dumps({"name": "a", "expression": expression}),
+                "functions": json.dumps(
+                    {
+                        "name": "a",
+                        "expression": expression.format(channel=channel_name),
+                    },
+                ),
                 "export_hdf": export_hdf,
             },
             headers={"Authorization": f"Bearer {login_and_get_token}"},
@@ -379,8 +395,8 @@ class TestExportImageSeries:
 
         assert export_response.status_code == 200, export_response.text
         expected_error = (
-            "Could not export function a: it uses the image series channel "
-            f"{IMAGE_SERIES_CHANNEL_NAME}, which functions do not support"
+            f"Could not export function a: it uses the {channel_type} channel "
+            f"{channel_name}, which functions do not support"
         )
 
         if export_hdf:
