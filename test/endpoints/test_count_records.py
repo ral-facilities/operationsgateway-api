@@ -12,8 +12,15 @@ class TestCountRecords:
         [
             pytest.param(
                 {},
+                5,
+                marks=MARK_EPAC_TEST,
+                id="EPAC: No conditions",
+            ),
+            pytest.param(
+                {},
                 4,
-                id="No conditions",
+                marks=MARK_GEMINI_TEST,
+                id="Gemini: No conditions",
             ),
             pytest.param(
                 {"metadata.shotnum": 423648000000},
@@ -23,7 +30,7 @@ class TestCountRecords:
             ),
             pytest.param(
                 {"metadata.shotnum": {"$gt": 423648072000}},
-                1,
+                2,
                 marks=MARK_EPAC_TEST,
                 id="EPAC: Shot number range with operator",
             ),

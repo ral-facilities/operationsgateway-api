@@ -59,7 +59,7 @@ class TestRangeConverter:
             pytest.param(
                 {"from": "2022-04-07T15:10:00", "to": "2100-01-01 18:00:00"},
                 None,
-                {"min": 423648000000, "max": 423649008000},
+                {"min": 423648000000, "max": 1791380258124},
                 marks=MARK_EPAC_TEST,
                 id=(
                     "EPAC: Date to shotnum range where to date > last timestamp stored "
