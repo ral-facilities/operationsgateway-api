@@ -13,6 +13,7 @@ from operationsgateway_api.src.error_handling import endpoint_error_handling
 from operationsgateway_api.src.models import SubmitHDFResponse
 from operationsgateway_api.src.records.float_image import FloatImage
 from operationsgateway_api.src.records.image import Image
+from operationsgateway_api.src.records.image_series import ImageSeries
 from operationsgateway_api.src.records.ingestion.channel_checks import ChannelChecks
 from operationsgateway_api.src.records.ingestion.file_checks import FileChecks
 from operationsgateway_api.src.records.ingestion.hdf_handler import HDFDataHandler
@@ -103,6 +104,7 @@ async def submit_hdf(
         record_data,
         waveforms,
         images,
+        image_series,
         float_images,
         vectors,
         internal_failed_channel,
@@ -122,11 +124,13 @@ async def submit_hdf(
     record_checker = RecordChecks(record_data)
     record_checker.active_area_checks()
     record_checker.optional_metadata_checks()
+    await record_checker.tag_checks()
 
     channel_checker = ChannelChecks(
         ingested_record=record_data,
         ingested_waveforms=waveforms,
         ingested_images=images,
+        ingested_image_series=image_series,
         ingested_float_images=float_images,
         ingested_vectors=vectors,
         internal_failed_channels=internal_failed_channel,
@@ -144,13 +148,16 @@ async def submit_hdf(
 
     checker_response["warnings"] = warnings
 
-    record_data, images, float_images, waveforms, vectors = HDFDataHandler._update_data(
-        checker_response,
-        record_data,
-        images,
-        float_images,
-        waveforms,
-        vectors=vectors,
+    record_data, images, image_series, float_images, waveforms, vectors = (
+        HDFDataHandler._update_data(
+            checker_response,
+            record_data,
+            images,
+            image_series,
+            float_images,
+            waveforms,
+            vectors=vectors,
+        )
     )
 
     record = Record(record_data)
@@ -161,9 +168,15 @@ async def submit_hdf(
         await _insert(Waveform(w), failed_waveform_uploads, record)
 
     failed_image_uploads = await record.concurrent_upload(images, Image)
+
     failed_float_image_uploads = await record.concurrent_upload(
         float_images,
         FloatImage,
+    )
+
+    failed_image_series_uploads = await record.concurrent_upload(
+        image_series,
+        ImageSeries,
     )
 
     log.debug("Processing vectors")
@@ -176,6 +189,7 @@ async def submit_hdf(
     all_failed_upload_channels = (
         failed_waveform_uploads
         + failed_image_uploads
+        + failed_image_series_uploads
         + failed_float_image_uploads
         + failed_vector_uploads
     )

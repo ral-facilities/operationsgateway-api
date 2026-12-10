@@ -15,12 +15,12 @@ class TestFile:
 
     @pytest.mark.asyncio
     async def test_minor_version_too_high(self, remove_hdf_file):
-        hdf_tuple = await create_test_hdf_file(data_version=["1.4", "exists"])
+        hdf_tuple = await create_test_hdf_file(data_version=["1.5", "exists"])
         file_checker = FileChecks(hdf_tuple[0])
 
         assert (
             file_checker.epac_data_version_checks()
-            == "File minor version number too high (expected <=3)"
+            == "File minor version number too high (expected <=4)"
         )
 
     @pytest.mark.parametrize(
